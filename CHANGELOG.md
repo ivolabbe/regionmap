@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- README: figures of a synthetic two-visit mosaic (footprints, every distinct exposure set, the map
+  after the sliver merge, region areas), made by `docs/make_figures.py`.
+
 ## 0.1.0 (2026-12-14)
 
 First release, extracted from mophongo (commit a4b8ac2):

@@ -42,6 +42,24 @@ overlapping exposures, and, with `mosaic`, clips the map to the mosaic
 footprint. The region key is in the column `key`. After the clip the key of
 the exposure map is kept as `key_1`.
 
+## What a region map looks like
+
+![Exposure footprints, every distinct exposure set, and the region map after the sliver merge](docs/figures/regionmap_overview.png)
+
+Two synthetic visits of a NIRCam-like camera (two 132 arcsec modules with a 44 arcsec gap): visit A at position
+angle 0 with four dithers, visit B at 30 degrees with three. (1) The 14 exposure footprints. (2) Every distinct set of
+overlapping exposures is a region: 104 regions, 49 of them below 100 arcsec² (orange outlines), mostly strips of a few
+arcsec that the dithers leave along the module edges. (3) After the sliver merge (`area_factor=100`, 100 arcsec²) 56
+regions remain. The fill is the number of exposures in a region.
+
+![Zoom on the dither slivers before and after the merge, and the region areas](docs/figures/regionmap_slivers.png)
+
+Left and middle: the window marked "zoom" in panel 2, without and with the merge. A sliver joins the touching region
+with which it shares the longest edge, smallest first, until none is left below the limit. Right: region areas without
+and with the merge.
+
+`python docs/make_figures.py` makes both figures (needs matplotlib).
+
 ## The per-exposure WCS table
 
 One row per exposure, in the format grizli writes next to its mosaics:
