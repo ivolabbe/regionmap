@@ -166,10 +166,11 @@ class RegionMap:
         """
         Build a region map from ``(frame_id → footprint polygon)``.
 
-        Footprints are intersected sequentially; every distinct set of
-        overlapping frames becomes one region, stored with a ``frame_list``
-        column and an integer key (column ``key_column``). Keys are
-        renumbered to run consecutively from 0.
+        The footprint edges are noded once and polygonized into faces, and
+        each face is labeled by the footprints that cover it (:meth:`_faces`);
+        every distinct set of overlapping frames becomes one region, stored
+        with a ``frame_list`` column and an integer key (column
+        ``key_column``). Keys are renumbered to run consecutively from 0.
 
         Parameters
         ----------
@@ -209,31 +210,10 @@ class RegionMap:
         if wcs is not None and pa_tol > 0:
             pa_class = {fid: cls._pa_class(wcs[fid], pa_tol) for fid in footprints}
 
-        # --- Previous functionality: full overlap logic ---
-        regions: list[tuple[Polygon, set[Hashable]]] = []
-        for fid, poly in footprints.items():
-            poly = self._preprocess(poly)
-            new_regions: list[tuple[Polygon, set[Hashable]]] = []
-            for geom, frames in regions:
-                if geom.intersects(poly):
-                    inter = geom.intersection(poly)
-                    if not inter.is_empty and inter.area > 0:
-                        token = (
-                            (pa_class[fid], fid) if pa_class is not None else fid
-                        )
-                        new_regions.append((inter, frames | {token}))
-                    diff = geom.difference(poly)
-                    if not diff.is_empty and diff.area > 0:
-                        new_regions.append((diff, frames))
-                    poly = poly.difference(geom)
-                else:
-                    new_regions.append((geom, frames))
-            if not poly.is_empty and poly.area > 0:
-                token = (
-                    (pa_class[fid], fid) if pa_class is not None else fid
-                )
-                new_regions.append((poly, {token}))
-            regions = new_regions
+        ids = list(footprints)
+        polys = np.array([self._preprocess(footprints[fid]) for fid in ids], dtype=object)
+        tokens = [(pa_class[fid], fid) if pa_class is not None else fid for fid in ids]
+        regions = self._faces(polys, tokens)
 
         records = []
         for geom, frames in regions:
@@ -506,6 +486,26 @@ class RegionMap:
     # =================================================================
     # private helpers (operate on *self.* tolerances)
     # =================================================================
+    def _faces(self, polys: np.ndarray, tokens: list[Hashable]) -> list[tuple[Polygon, set[Hashable]]]:
+        """Faces of the footprint arrangement, each with the tokens of the footprints that cover it.
+
+        All footprint edges are noded once (the union of the boundaries, on the snap grid) and polygonized; each
+        face gets the footprints that contain a point inside it (spatial index). Faces that no footprint covers
+        (holes between footprints) are dropped.
+
+        This replaced a sequential overlay (every new footprint intersected with every piece so far), whose cost
+        grew as about n^4 with the number of footprints: PFAC F184 from 800 footprints, 154 s, here 1.9 s; all
+        1944 footprints, about 3 h, here 13 s.
+        """
+        noded = shapely.union_all(shapely.boundary(polys), grid_size=self.snap_tol or None)
+        faces = shapely.get_parts(shapely.polygonize(shapely.get_parts(noded)))
+        faces = faces[shapely.area(faces) > 0]
+        face_i, poly_i = STRtree(polys).query(shapely.point_on_surface(faces), predicate="intersects")
+        members: dict[int, set[Hashable]] = defaultdict(set)
+        for f, p in zip(face_i, poly_i, strict=True):
+            members[int(f)].add(tokens[p])
+        return [(faces[f], members[f]) for f in sorted(members)]
+
     def _preprocess(self, poly: Polygon) -> Polygon:
         """±buffer then snap to grid."""
         if self.buffer_tol:

@@ -99,6 +99,80 @@ def test_regions_cover_the_union_of_the_footprints():
         assert union_all(list(regmap.regions.geometry)).area == pytest.approx(union, rel=1e-3)
 
 
+def _sequential_frames(fps: dict, regmap: RegionMap) -> list[tuple[sgeom.Polygon, tuple]]:
+    """Reference: the sequential overlay that from_footprints used up to 0.1.0 (each new footprint intersected
+    with every piece so far), without the sliver merge."""
+    regions: list[tuple[sgeom.Polygon, set]] = []
+    for fid, poly in fps.items():
+        poly = regmap._preprocess(poly)
+        new = []
+        for geom, frames in regions:
+            if geom.intersects(poly):
+                inter = geom.intersection(poly)
+                if not inter.is_empty and inter.area > 0:
+                    new.append((inter, frames | {fid}))
+                diff = geom.difference(poly)
+                if not diff.is_empty and diff.area > 0:
+                    new.append((diff, frames))
+                poly = poly.difference(geom)
+            else:
+                new.append((geom, frames))
+        if not poly.is_empty and poly.area > 0:
+            new.append((poly, {fid}))
+        regions = new
+    return [(g, tuple(sorted(f))) for g, f in regions]
+
+
+def _dithered_field(n: int, seed: int = 5) -> dict:
+    """n footprints of 63 x 63 arcsec at PA 30 +- 0.3 deg, scattered over a 5 x 5 arcmin field (about 4 deep)."""
+    rng = np.random.default_rng(seed)
+    fps = {}
+    for k in range(n):
+        b = rotate(sgeom.box(0, 0, 63 * ARCSEC, 63 * ARCSEC), 30 + rng.normal(0, 0.3), origin=(0, 0))
+        fps[f"e{k:03d}"] = translate(b, 34.4 + rng.uniform(0, 300) * ARCSEC, -5.1 + rng.uniform(0, 300) * ARCSEC)
+    return fps
+
+
+def test_faces_give_the_frame_sets_of_the_sequential_overlay():
+    """Without the sliver merge, every point has the same exposure set as in the sequential overlay, except within
+    half a snap-grid diagonal of an edge: the noding rounds edge crossings to the 0.5 arcsec grid (here 0.8% of
+    the points, all within 0.33 arcsec of an edge)."""
+    fps = _dithered_field(60)
+    regmap = RegionMap.from_footprints(fps, area_factor=0.0, crs=None)
+    ref = _sequential_frames(fps, regmap)
+    edges = union_all([regmap._preprocess(p).boundary for p in fps.values()])
+    rng = np.random.default_rng(1)
+    x0, y0, x1, y1 = union_all([g for g, _ in ref]).bounds
+    pts = [sgeom.Point(x, y) for x, y in zip(rng.uniform(x0, x1, 4000), rng.uniform(y0, y1, 4000), strict=True)]
+    n, off = 0, []
+    for p in pts:
+        a = [f for g, f in ref if g.contains(p)]
+        key = regmap.lookup_key(p.x, p.y, nearest=False)
+        if len(a) != 1 or key is None:
+            continue
+        n += 1
+        if a[0] != regmap.regions.loc[regmap.regions["key"] == key, "frame_list"].iloc[0]:
+            off.append(p.distance(edges) / ARCSEC)
+    assert n > 2000
+    assert len(off) / n < 0.02
+    assert max(off, default=0.0) <= 0.5 * np.sqrt(2) * regmap.snap_tol / ARCSEC
+
+
+def test_build_time_grows_slowly_with_the_number_of_footprints():
+    """3x the footprints: the sequential overlay took 51x longer (1.1 -> 57 s on an M-series laptop, ~n^3.6), the
+    noded faces 9x (0.3 -> 3.2 s, ~n^2). The ratio does not depend on the machine; the 30 s ceiling is loose."""
+    import time
+
+    dt = []
+    for n in (150, 450):
+        t = time.perf_counter()
+        regmap = RegionMap.from_footprints(_dithered_field(n), crs=None)
+        dt.append(time.perf_counter() - t)
+    assert dt[1] / dt[0] < 20.0, f"build times {dt}"
+    assert dt[1] < 30.0
+    assert len(regmap.regions) > 100
+
+
 def test_keys_run_from_zero():
     regmap = RegionMap.from_footprints(_dithered_strips(n=3, step=20.0), crs=None)
     assert sorted(regmap.regions["key"].unique()) == list(range(regmap.regions["key"].nunique()))
